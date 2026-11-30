@@ -227,11 +227,12 @@ the table in the same change.
 | | | `0x03` | DXA async copy | R |
 | | | `0x04` | packed loads (`vx_packl*`) | R |
 | custom-1 `0x2B` | `funct3` | `0` | `vx_wgather` | R4 |
+| | | `1` | `vx_addmax`; lane format in `funct2` | R4 |
 | | | `3` | `vx_om_export` | R4 |
 | | | `5` | `vx_tex` | R4 |
 | | | `6` | RTU hit window / callback return | R4 |
 | | | `7` | `vx_rt_trace`, `vx_rt_wait` | R4 |
-| | | `1`, `2`, `4` | free | |
+| | | `2`, `4` | free | |
 | custom-2 `0x5B` | `funct7` | `0x00` | MUFU special functions; `fn` in `rs2`, `fmt` in `funct3` | R |
 | custom-3 `0x7B` | `funct3` | `0` | `vx_ldm fd, off(rs1), shape`: a matrix fragment ← memory | I |
 | | | `2` | `vx_stm fs2, off(rs1), shape`: memory ← a matrix fragment | S |

@@ -62,6 +62,7 @@ uint32_t AluUnit::latency_of(const instr_trace_t* trace) const {
 		case AluType::AND:
 		case AluType::OR:
 		case AluType::CZERO:
+		case AluType::ADDMAX:
 			return 0;
 		default:
 			std::abort();
@@ -259,6 +260,25 @@ void AluUnit::execute(instr_trace_t* trace) {
 				if (!tmask.test(t)) continue;
 				bool cond = (rs2_data[t].i == 0) ^ aluArgs.imm;
 				rd_data[t].i = cond ? 0 : rs1_data[t].i;
+			}
+		} break;
+		case AluType::ADDMAX: {
+			// Lanes wrap independently: no carry crosses a lane boundary.
+			uint32_t lane_bits = 32u >> aluArgs.imm; // fmt 0/1/2 -> 32/16/8
+			for (uint32_t t = thread_start; t < num_threads; ++t) {
+				if (!tmask.test(t)) continue;
+				uint32_t a = uint32_t(rs1_data[t].u);
+				uint32_t b = uint32_t(rs2_data[t].u);
+				uint32_t c = uint32_t(rs3_data[t].u);
+				uint32_t r = 0;
+				for (uint32_t lo = 0; lo < 32; lo += lane_bits) {
+					uint32_t mask = (lane_bits == 32) ? ~0u : ((1u << lane_bits) - 1);
+					uint32_t sum  = ((a >> lo) + (b >> lo)) & mask;
+					int32_t  s    = sext<int32_t>(sum, lane_bits);
+					int32_t  m    = sext<int32_t>((c >> lo) & mask, lane_bits);
+					r |= (uint32_t(std::max(s, m)) & mask) << lo;
+				}
+				rd_data[t].i = sext<Word>(r, 32);
 			}
 		} break;
 		default:

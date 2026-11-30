@@ -226,7 +226,8 @@ enum class AluType {
   AND,
   OR,
   XOR,
-  CZERO
+  CZERO,
+  ADDMAX // vx_addmax: max(rs1 + rs2, rs3) per lane; IntrAluArgs.imm = fmt
 };
 
 struct IntrAluArgs {
@@ -250,6 +251,7 @@ inline std::ostream &operator<<(std::ostream &os, const AluType& type) {
   case AluType::OR:      os << "OR"; break;
   case AluType::XOR:     os << "XOR"; break;
   case AluType::CZERO:   os << "CZERO"; break;
+  case AluType::ADDMAX:  os << "ADDMAX"; break;
   default:
     assert(false);
   }

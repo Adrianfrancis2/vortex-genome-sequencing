@@ -153,6 +153,10 @@ static op_string_t op_string(const Instr &instr) {
         }
       }
       case AluType::CZERO: return {aluArgs.imm ? "CZERO.NEZ":"CZERO.EQZ", ""};
+      case AluType::ADDMAX: {
+        static const char* names[] = {"ADDMAX.S32", "ADDMAX.S16X2", "ADDMAX.S8X4", "ADDMAX.?"};
+        return {names[aluArgs.imm & 0x3], ""};
+      }
       default:
         std::abort();
       }
@@ -1124,6 +1128,20 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
       wgArgs.src_lane = funct2;
       instr->set_args(wgArgs);
     } break;
+#ifdef VX_CFG_EXT_ADDMAX_ENABLE
+    case 1: { // vx_addmax: R4-type, rd = max(rs1 + rs2, rs3) per lane.
+              // funct2 = lane format: 0 = 1x32, 1 = 2x16, 2 = 4x8 (3 reserved).
+      if (funct2 == 3) {
+        std::abort();
+      }
+      instr->set_op_type(AluType::ADDMAX);
+      instr->set_dest_reg(rd, RegType::Integer);
+      instr->set_src_reg(0, rs1, RegType::Integer);
+      instr->set_src_reg(1, rs2, RegType::Integer);
+      instr->set_src_reg(2, rs3, RegType::Integer);
+      instr->set_args(IntrAluArgs{0, 0, funct2});
+    } break;
+#endif
 #ifdef VX_CFG_EXT_TEX_ENABLE
     case 5: { // vx_tex: R4-type. rs1=u, rs2=v, rs3=lod, rd=texel, funct2=stage.
       instr->set_fu_type(FUType::SFU);

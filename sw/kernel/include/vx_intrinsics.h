@@ -558,6 +558,38 @@ vx_wgather(size_t self_val, size_t v1, size_t v2, size_t v3) {
 } while (0)
 
 //
+// Add-max (requires VX_CFG_EXT_ADDMAX_ENABLE)
+//
+
+#define VX_ADDMAX_FMT_S32   0
+#define VX_ADDMAX_FMT_S16X2 1
+#define VX_ADDMAX_FMT_S8X4  2
+
+// Per lane: max(a + b, c), signed; the add wraps within the lane.
+#define __VX_ADDMAX(fmt, a, b, c) ({                     \
+    int __ret;                                          \
+    __asm__ (                                           \
+        ".insn r4 %1, 1, %2, %0, %3, %4, %5"            \
+        : "=r"(__ret)                                   \
+        : "i"(RISCV_CUSTOM1), "i"(fmt),                 \
+          "r"(a), "r"(b), "r"(c)                        \
+    );                                                  \
+    __ret;                                              \
+})
+
+inline __attribute__((const)) int vx_addmax_s32(int a, int b, int c) {
+    return __VX_ADDMAX(VX_ADDMAX_FMT_S32, a, b, c);
+}
+
+inline __attribute__((const)) int vx_addmax_s16x2(int a, int b, int c) {
+    return __VX_ADDMAX(VX_ADDMAX_FMT_S16X2, a, b, c);
+}
+
+inline __attribute__((const)) int vx_addmax_s8x4(int a, int b, int c) {
+    return __VX_ADDMAX(VX_ADDMAX_FMT_S8X4, a, b, c);
+}
+
+//
 // Asynchronous Barrier extensions
 //
 
