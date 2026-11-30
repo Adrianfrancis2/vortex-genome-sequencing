@@ -106,7 +106,9 @@ package VX_trace_pkg;
                     end
                 end
                 ALU_TYPE_OTHER: begin
-                    if (op_type[3]) begin
+                    if (op_type[3:2] == 2'b11) begin
+                        `TRACE(level, ("ADDMAX"))
+                    end else if (op_type[3]) begin
                         `TRACE(level, ("WGATHER"))
                     end else if (op_type[2]) begin
                         case (INST_SHFL_BITS'(op_type))

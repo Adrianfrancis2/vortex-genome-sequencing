@@ -457,7 +457,10 @@ package VX_gpu_pkg;
     localparam INST_SHFL_BITS =  2;
 
     // Warp-Level Lane Gather Extension
-    localparam INST_WGATHER =    4'h8; // ALU_TYPE_OTHER, alu_op[3]=1
+    localparam INST_WGATHER =    4'h8; // ALU_TYPE_OTHER, alu_op[3:2]=2'b10
+
+    // Add-Max Extension: max(rs1 + rs2, rs3) per lane, lane format in imm20[1:0]
+    localparam INST_ADDMAX =     4'hC; // ALU_TYPE_OTHER, alu_op[3:2]=2'b11
 
     ///////////////////////////////////////////////////////////////////////////
 

@@ -900,6 +900,21 @@ module VX_decode import
                     `USED_IREG (rs3);
                     op_type = INST_OP_BITS'(INST_WGATHER);
                 end
+            `ifdef VX_CFG_EXT_ADDMAX_ENABLE
+                3'h1: begin // vx_addmax: R4-type, rd = max(rs1 + rs2, rs3), funct2=fmt
+                    if (funct2 != 2'h3) begin
+                        ex_type = EX_ALU;
+                        op_args.alu.xtype = ALU_TYPE_OTHER;
+                        op_args.alu.imm20 = {{18{1'b0}}, funct2}; // fmt in imm20[1:0]
+                        op_args.alu.is_w  = 0;
+                        `USED_IREG (rd);
+                        `USED_IREG (rs1);
+                        `USED_IREG (rs2);
+                        `USED_IREG (rs3);
+                        op_type = INST_OP_BITS'(INST_ADDMAX);
+                    end
+                end
+            `endif
             `ifdef VX_CFG_EXT_TEX_ENABLE
                 3'h5: begin // vx_tex: R4-type. rs1=u, rs2=v, rs3=lod, rd=texel, funct2=stage.
                             // TEX takes its operands in registers.

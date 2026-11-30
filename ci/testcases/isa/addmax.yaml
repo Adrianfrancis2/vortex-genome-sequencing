@@ -1,0 +1,38 @@
+# vx_addmax (custom-1 funct3 1): per-lane max(rs1 + rs2, rs3) in 1x32, 2x16
+# and 4x8 lanes. The `addmax` app self-enables VX_CFG_EXT_ADDMAX_ENABLE and
+# checks every format against an independent host reference over all
+# lane-boundary operand triples plus random ones.
+category: isa
+defaults:
+  xlen:
+  - 32
+  tier: smoke
+  touches: [hw/rtl/core/VX_alu_int.sv, hw/rtl/core/VX_decode.sv, sim/simx/alu_unit.cpp, sim/simx/decode.cpp, sw/kernel/include/vx_intrinsics.h]
+tests:
+- id: addmax-1
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: addmax
+- id: addmax-nt8
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: addmax
+  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8
+- id: addmax-xrt
+  via: blackbox
+  drivers:
+  - xrt
+  app: addmax
+
+# ---------------------------------------------------------------------------
+# check: model_parity — SimX vs rtlsim (see core.yaml), sized to >=~300k cycles.
+# ---------------------------------------------------------------------------
+- id: parity-addmax
+  check: model_parity
+  via: blackbox
+  app: addmax
+  args: -r 20000

@@ -188,6 +188,37 @@ module VX_alu_int import VX_gpu_pkg::*; #(
         assign wgather_result[0] = alu_in1[0];
     end
 
+`ifdef VX_CFG_EXT_ADDMAX_ENABLE
+    // ADDMAX — per lane of 32/16/8 bits (fmt 0/1/2): max(rs1 + rs2, rs3), signed.
+    wire [1:0] am_fmt = imm20[1:0];
+    wire am_carry16 = (am_fmt == 2'd0);
+    wire am_carry8  = (am_fmt != 2'd2);
+    wire [NUM_LANES-1:0][`VX_CFG_XLEN-1:0] am_in3 = execute_if.data.rs3_data;
+    wire [NUM_LANES-1:0][`VX_CFG_XLEN-1:0] addmax_result;
+    for (genvar i = 0; i < NUM_LANES; ++i) begin : g_addmax
+        wire [31:0] a = alu_in1[i][31:0];
+        wire [31:0] b = alu_in2[i][31:0];
+        wire [31:0] c = am_in3[i][31:0];
+        // One carry chain for every format: a separator bit at each byte
+        // boundary passes the carry (1 + 0) or kills it (0 + 0).
+        wire [34:0] sep_a = {a[31:24], am_carry8, a[23:16], am_carry16, a[15:8], am_carry8, a[7:0]};
+        wire [34:0] sep_b = {b[31:24], 1'b0,      b[23:16], 1'b0,       b[15:8], 1'b0,      b[7:0]};
+        wire [34:0] sep_s = sep_a + sep_b;
+        wire [31:0] s = {sep_s[34:27], sep_s[25:18], sep_s[16:9], sep_s[7:0]};
+        `UNUSED_VAR ({sep_s[26], sep_s[17], sep_s[8]})
+        wire [31:0] max32 = ($signed(s) >= $signed(c)) ? s : c;
+        wire [31:0] max16, max8;
+        for (genvar h = 0; h < 2; ++h) begin : g_h
+            assign max16[h*16 +: 16] = ($signed(s[h*16 +: 16]) >= $signed(c[h*16 +: 16])) ? s[h*16 +: 16] : c[h*16 +: 16];
+        end
+        for (genvar q = 0; q < 4; ++q) begin : g_q
+            assign max8[q*8 +: 8] = ($signed(s[q*8 +: 8]) >= $signed(c[q*8 +: 8])) ? s[q*8 +: 8] : c[q*8 +: 8];
+        end
+        wire [31:0] r = am_carry16 ? max32 : (am_carry8 ? max16 : max8);
+        assign addmax_result[i] = `VX_CFG_XLEN'($signed(r));
+    end
+`endif
+
     // SHFL. The lane-select operands are packed into rs2 at fixed 6-bit strides,
     // so a lane index wider than 6 bits would make the fields overlap.
     `STATIC_ASSERT(LANE_BITS <= 6, ("invalid parameter: NUM_LANES=%0d exceeds the 6-bit SHFL operand stride", NUM_LANES))
@@ -252,6 +283,9 @@ module VX_alu_int import VX_gpu_pkg::*; #(
                     2'b00: other_result = vote_result[i];
                     2'b01: other_result = shfl_result[i];
                     2'b10: other_result = wgather_result[i];
+                `ifdef VX_CFG_EXT_ADDMAX_ENABLE
+                    2'b11: other_result = addmax_result[i];
+                `endif
                     default: other_result = vote_result[i];
                 endcase
             end else begin
@@ -302,7 +336,7 @@ module VX_alu_int import VX_gpu_pkg::*; #(
     alu_header_t alu_hdr_in;
     always @(*) begin
         alu_hdr_in = execute_if.data.header;
-        if ((execute_if.data.op_args.alu.xtype == ALU_TYPE_OTHER) && alu_op[3]) begin
+        if ((execute_if.data.op_args.alu.xtype == ALU_TYPE_OTHER) && (alu_op[3:2] == 2'b10)) begin
             // WGATHER writes the FULL nibble (every non-source lane), regardless
             // of the active mask, so the gathered value is materialised even in
             // masked lanes — the consumer can then read any nibble lane under a
