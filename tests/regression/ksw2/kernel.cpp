@@ -1,11 +1,21 @@
 #include <vx_spawn2.h>
+#include <vx_intrinsics.h>
 #include "common.h"
 
 // Both kernels implement the recurrence and boundaries of ref/gotoh.c (KSW2's
 // ksw_extz): a gap of length l costs gapo + l*gape, out-of-band cells are -inf,
 // and ties for the max go to the smallest anti-diagonal t+q, then the smallest t.
 
+// The cell update's add-then-max steps. Without the extension they keep the
+// plain C form, so the build matches the M2 baseline instruction for instruction.
+#ifdef VX_CFG_EXT_ADDMAX_ENABLE
+#define GAP_MAX(h, ext, qe, gape) vx_addmax_s32((h), -(qe), (ext) - (gape))
+#define CELL_MAX(d, sub, e, f)    vx_addmax_s32((d), (sub), vx_addmax_s32((e), 0, (f)))
+#else
 static inline int32_t max2(int32_t a, int32_t b) { return a > b ? a : b; }
+#define GAP_MAX(h, ext, qe, gape) max2((h) - (qe), (ext) - (gape))
+#define CELL_MAX(d, sub, e, f)    max2((d) + (sub), max2((e), (f)))
+#endif
 
 struct scoring_t {
   int32_t match, mismatch, gapo, gape, qe, w;
@@ -76,10 +86,10 @@ static void align_diag(const kernel_arg_t* arg, const scoring_t& sc_in) {
       int32_t lf_h = q == 0 ? left_h(sc, t + 1) : H1[t];
       int32_t lf_f = q == 0 ? KSW2_NEG_INF : F1[t];
 
-      int32_t e = max2(up_h - sc.qe, up_e - sc.gape);
-      int32_t f = max2(lf_h - sc.qe, lf_f - sc.gape);
+      int32_t e = GAP_MAX(up_h, up_e, sc.qe, sc.gape);
+      int32_t f = GAP_MAX(lf_h, lf_f, sc.qe, sc.gape);
       int32_t sub = ts[t] == qs[q] ? sc.match : -sc.mismatch;
-      int32_t h = max2(diag_h + sub, max2(e, f));
+      int32_t h = CELL_MAX(diag_h, sub, e, f);
       H0[t] = h;
       E0[t] = e;
       F0[t] = f;
@@ -167,9 +177,9 @@ static void align_thread(const kernel_arg_t* arg, const scoring_t& sc_in) {
         continue;
       }
       int32_t sub = tb == qs[J - 1] ? sc.match : -sc.mismatch;
-      int32_t e = max2(Hp[J] - sc.qe, Ep[J] - sc.gape);
-      f = max2(Hc[J - 1] - sc.qe, f - sc.gape);
-      int32_t h = max2(Hp[J - 1] + sub, max2(e, f));
+      int32_t e = GAP_MAX(Hp[J], Ep[J], sc.qe, sc.gape);
+      f = GAP_MAX(Hc[J - 1], f, sc.qe, sc.gape);
+      int32_t h = CELL_MAX(Hp[J - 1], sub, e, f);
       Hc[J] = h;
       Ec[J] = e;
 

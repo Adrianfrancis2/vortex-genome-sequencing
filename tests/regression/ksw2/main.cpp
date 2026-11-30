@@ -182,6 +182,17 @@ int main(int argc, char *argv[]) {
   uint64_t num_threads;
   RT_CHECK(vx_device_query(device, VX_CAPS_NUM_THREADS, &num_threads));
 
+#ifdef VX_CFG_EXT_ADDMAX_ENABLE
+  uint64_t isa_flags = 0;
+  RT_CHECK(vx_device_query(device, VX_CAPS_ISA_FLAGS, &isa_flags));
+  if ((isa_flags & VX_ISA_EXT_ADDMAX) == 0) {
+    std::cerr << "Error: kernel built with vx_addmax but the device lacks it" << std::endl;
+    cleanup();
+    return -1;
+  }
+  std::cout << "kernel uses vx_addmax" << std::endl;
+#endif
+
   // pack sequences and per-pair descriptors
   std::vector<pair_t> h_pairs(num_pairs);
   std::vector<uint8_t> h_seq;
