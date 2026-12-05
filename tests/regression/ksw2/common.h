@@ -8,6 +8,13 @@
 #define KSW2_MODE_DIAG   0 // one alignment per warp, anti-diagonal wavefront
 #define KSW2_MODE_THREAD 1 // one alignment per thread, row by row
 
+// The same two mappings with the difference recurrence (kernel_diff).
+#define KSW2_MODE_DIAG_DIFF   2
+#define KSW2_MODE_THREAD_DIFF 3
+
+// kernel_diff packs a score and a position into 32 bits, 16 bits each.
+#define KSW2_DIFF_MAX_LEN 16000 // qlen + tlen
+
 // Sequences are bytes 0..3 (ACGT). Scratch offsets count int32 words.
 typedef struct {
   uint32_t q_off, t_off;
@@ -39,6 +46,21 @@ static inline uint32_t ksw2_scratch_words(uint32_t qlen, uint32_t tlen, uint32_t
   uint32_t diag = 7 * tlen + 3 * num_lanes;
   uint32_t row  = 4 * (qlen + 1);
   return diag > row ? diag : row;
+}
+
+// Score differences at the edge of the computed region, one per row (target
+// position) and one per column (query position), with the base found there.
+typedef struct {
+  int8_t  sum;  // gap state plus diff: what opening or extending a gap offers
+  int8_t  diff; // score step across the edge, biased by gapo + gape
+  uint8_t base;
+  uint8_t pad;
+} edge_t;
+
+// Scratch words per pair for kernel_diff. Diag: an edge per row and column, a
+// score per diagonal, and (h, t, q) per lane. Thread: an edge per column.
+static inline uint32_t ksw2_diff_scratch_words(uint32_t qlen, uint32_t tlen, uint32_t num_lanes) {
+  return 2 * (qlen + tlen) + 3 * num_lanes;
 }
 
 #endif
