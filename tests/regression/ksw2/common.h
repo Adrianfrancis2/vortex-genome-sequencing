@@ -12,6 +12,7 @@
 #define KSW2_MODE_DIAG_DIFF   2
 #define KSW2_MODE_THREAD_DIFF 3
 #define KSW2_MODE_DIAG_PACK   4 // diag-diff with two 16-bit cells per register
+#define KSW2_MODE_DIAG_DIFF_LMEM 5 // diag-diff with its per-pair state in local memory
 
 // kernel_diff packs a score and a position into 32 bits, 16 bits each.
 #define KSW2_DIFF_MAX_LEN 16000 // qlen + tlen

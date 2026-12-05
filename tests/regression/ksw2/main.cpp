@@ -25,7 +25,7 @@
 // Scoring fixed for the project: minimap2's default single-affine values.
 static const int32_t MATCH = 2, MISMATCH = 4, GAPO = 4, GAPE = 2;
 
-static const char* const MODE_NAMES[] = { "diag", "thread", "diag-diff", "thread-diff", "diag-pack" };
+static const char* const MODE_NAMES[] = { "diag", "thread", "diag-diff", "thread-diff", "diag-pack", "diag-diff-lmem" };
 
 struct host_pair_t {
   int id;
@@ -40,6 +40,7 @@ std::string set_prefix;
 uint32_t mode = KSW2_MODE_DIAG;
 int32_t band = -1;
 int max_pairs = -1;
+int repeat = 1;
 
 vx_device_h device = nullptr;
 vx_buffer_h pairs_buffer = nullptr;
@@ -53,14 +54,15 @@ kernel_arg_t kernel_arg = {};
 
 static void show_usage() {
   std::cout << "KSW2 extension alignment on Vortex." << std::endl;
-  std::cout << "Usage: [-m diag|thread|diag-diff|thread-diff|diag-pack] [-w band] [-s set_prefix] [-n max_pairs]"
-               " [-p pairs.txt] [-g golden.txt] [-k kernel] [-h]" << std::endl;
+  std::cout << "Usage: [-m diag|thread|diag-diff|thread-diff|diag-pack|diag-diff-lmem] [-w band] [-s set_prefix] [-n max_pairs]"
+               " [-r repeat] [-p pairs.txt] [-g golden.txt] [-k kernel] [-h]" << std::endl;
   std::cout << "  -w applies a band; -g must then name a golden file made with the same band" << std::endl;
+  std::cout << "  -r launches the selected pairs that many times over in one batch" << std::endl;
 }
 
 static void parse_args(int argc, char **argv) {
   int c;
-  while ((c = getopt(argc, argv, "m:w:s:n:p:g:k:h")) != -1) {
+  while ((c = getopt(argc, argv, "m:w:s:n:r:p:g:k:h")) != -1) {
     switch (c) {
     case 'm':
       if (std::string(optarg) == "diag") mode = KSW2_MODE_DIAG;
@@ -68,11 +70,13 @@ static void parse_args(int argc, char **argv) {
       else if (std::string(optarg) == "diag-diff") mode = KSW2_MODE_DIAG_DIFF;
       else if (std::string(optarg) == "thread-diff") mode = KSW2_MODE_THREAD_DIFF;
       else if (std::string(optarg) == "diag-pack") mode = KSW2_MODE_DIAG_PACK;
+      else if (std::string(optarg) == "diag-diff-lmem") mode = KSW2_MODE_DIAG_DIFF_LMEM;
       else { show_usage(); exit(-1); }
       break;
     case 'w': band = atoi(optarg); break;
     case 's': set_prefix = optarg; break;
     case 'n': max_pairs = atoi(optarg); break;
+    case 'r': repeat = atoi(optarg); break;
     case 'p': pairs_path = optarg; break;
     case 'g': golden_path = optarg; break;
     case 'k': kernel_file = optarg; break;
@@ -172,6 +176,15 @@ int main(int argc, char *argv[]) {
 
   auto hpairs = load_pairs(pairs_path);
   auto golden = load_golden(golden_path);
+  // A larger batch spreads the work evenly over the cores; each copy is
+  // checked against the same golden entry.
+  if (repeat > 1) {
+    size_t n = hpairs.size();
+    hpairs.reserve(n * repeat);
+    for (int k = 1; k < repeat; ++k)
+      for (size_t i = 0; i < n; ++i)
+        hpairs.push_back(hpairs[i]);
+  }
   uint32_t num_pairs = hpairs.size();
   if (num_pairs == 0) {
     std::cerr << "Error: no pairs selected" << std::endl;
@@ -198,9 +211,10 @@ int main(int argc, char *argv[]) {
   std::cout << "kernel uses vx_addmax" << std::endl;
 #endif
 
-  bool diff    = mode == KSW2_MODE_DIAG_DIFF || mode == KSW2_MODE_THREAD_DIFF;
+  bool lmem    = mode == KSW2_MODE_DIAG_DIFF_LMEM;
+  bool diff    = mode == KSW2_MODE_DIAG_DIFF || mode == KSW2_MODE_THREAD_DIFF || lmem;
   bool pack    = mode == KSW2_MODE_DIAG_PACK;
-  bool by_warp = mode == KSW2_MODE_DIAG || mode == KSW2_MODE_DIAG_DIFF || pack;
+  bool by_warp = mode == KSW2_MODE_DIAG || mode == KSW2_MODE_DIAG_DIFF || pack || lmem;
   uint32_t max_len = pack ? KSW2_PACK_MAX_LEN : diff ? KSW2_DIFF_MAX_LEN : UINT32_MAX;
   if (pack && band == 0) {
     std::cerr << "Error: diag-pack needs a band of at least 1" << std::endl;
@@ -212,6 +226,7 @@ int main(int argc, char *argv[]) {
   std::vector<pair_t> h_pairs(num_pairs);
   std::vector<uint8_t> h_seq;
   uint64_t scratch_words = 0, cells = 0;
+  uint32_t lmem_bytes = 0; // per block, sized for the largest pair
   for (uint32_t i = 0; i < num_pairs; ++i) {
     auto& hp = hpairs[i];
     auto& dp = h_pairs[i];
@@ -233,9 +248,25 @@ int main(int argc, char *argv[]) {
                    : diff ? ksw2_diff_scratch_words(dp.qlen, dp.tlen, num_threads)
                           : ksw2_scratch_words(dp.qlen, dp.tlen, num_threads);
     cells += band_cells(dp.qlen, dp.tlen, band);
+    if (lmem) {
+      uint32_t bytes = 4 * ksw2_diff_scratch_words(dp.qlen, dp.tlen, num_threads);
+      lmem_bytes = bytes > lmem_bytes ? bytes : lmem_bytes;
+    }
   }
   while (h_seq.size() % 4)
     h_seq.push_back(0);
+
+  if (lmem) {
+    uint64_t lmem_cap = 0;
+    RT_CHECK(vx_device_query(device, VX_CAPS_LOCAL_MEM_SIZE, &lmem_cap));
+    if (lmem_bytes > lmem_cap) {
+      std::cerr << "Error: " << MODE_NAMES[mode] << " needs " << lmem_bytes
+                << " bytes of local memory per pair, the core has " << lmem_cap << std::endl;
+      cleanup();
+      return -1;
+    }
+    std::cout << "local memory per block: " << lmem_bytes << " of " << lmem_cap << " bytes" << std::endl;
+  }
 
   std::cout << "ksw2: " << num_pairs << " pairs, mode="
             << MODE_NAMES[mode]
@@ -264,7 +295,8 @@ int main(int argc, char *argv[]) {
 
   std::cout << "load kernel module" << std::endl;
   RT_CHECK(vx_module_load_file(device, kernel_file, &module_));
-  RT_CHECK(vx_module_get_kernel(module_, pack ? "kernel_pack" : diff ? "kernel_diff" : "main", &kernel));
+  RT_CHECK(vx_module_get_kernel(module_, pack ? "kernel_pack" : lmem ? "kernel_diff_lmem"
+                                         : diff ? "kernel_diff" : "main", &kernel));
 
   kernel_arg.num_pairs = num_pairs;
   kernel_arg.mode      = mode;
@@ -290,6 +322,7 @@ int main(int argc, char *argv[]) {
     li.ndim         = 1;
     li.grid_dim[0]  = grid_dim;
     li.block_dim[0] = block_dim;
+    li.lmem_size    = lmem_bytes;
     RT_CHECK(vx_enqueue_launch(queue, &li, 0, nullptr, &launch_ev));
   }
 
