@@ -25,7 +25,7 @@
 // Scoring fixed for the project: minimap2's default single-affine values.
 static const int32_t MATCH = 2, MISMATCH = 4, GAPO = 4, GAPE = 2;
 
-static const char* const MODE_NAMES[] = { "diag", "thread", "diag-diff", "thread-diff" };
+static const char* const MODE_NAMES[] = { "diag", "thread", "diag-diff", "thread-diff", "diag-pack" };
 
 struct host_pair_t {
   int id;
@@ -53,7 +53,7 @@ kernel_arg_t kernel_arg = {};
 
 static void show_usage() {
   std::cout << "KSW2 extension alignment on Vortex." << std::endl;
-  std::cout << "Usage: [-m diag|thread|diag-diff|thread-diff] [-w band] [-s set_prefix] [-n max_pairs]"
+  std::cout << "Usage: [-m diag|thread|diag-diff|thread-diff|diag-pack] [-w band] [-s set_prefix] [-n max_pairs]"
                " [-p pairs.txt] [-g golden.txt] [-k kernel] [-h]" << std::endl;
   std::cout << "  -w applies a band; -g must then name a golden file made with the same band" << std::endl;
 }
@@ -67,6 +67,7 @@ static void parse_args(int argc, char **argv) {
       else if (std::string(optarg) == "thread") mode = KSW2_MODE_THREAD;
       else if (std::string(optarg) == "diag-diff") mode = KSW2_MODE_DIAG_DIFF;
       else if (std::string(optarg) == "thread-diff") mode = KSW2_MODE_THREAD_DIFF;
+      else if (std::string(optarg) == "diag-pack") mode = KSW2_MODE_DIAG_PACK;
       else { show_usage(); exit(-1); }
       break;
     case 'w': band = atoi(optarg); break;
@@ -198,7 +199,14 @@ int main(int argc, char *argv[]) {
 #endif
 
   bool diff    = mode == KSW2_MODE_DIAG_DIFF || mode == KSW2_MODE_THREAD_DIFF;
-  bool by_warp = mode == KSW2_MODE_DIAG || mode == KSW2_MODE_DIAG_DIFF;
+  bool pack    = mode == KSW2_MODE_DIAG_PACK;
+  bool by_warp = mode == KSW2_MODE_DIAG || mode == KSW2_MODE_DIAG_DIFF || pack;
+  uint32_t max_len = pack ? KSW2_PACK_MAX_LEN : diff ? KSW2_DIFF_MAX_LEN : UINT32_MAX;
+  if (pack && band == 0) {
+    std::cerr << "Error: diag-pack needs a band of at least 1" << std::endl;
+    cleanup();
+    return -1;
+  }
 
   // pack sequences and per-pair descriptors
   std::vector<pair_t> h_pairs(num_pairs);
@@ -216,12 +224,13 @@ int main(int argc, char *argv[]) {
       return -1;
     }
     dp.scratch_off = scratch_words;
-    if (diff && dp.qlen + dp.tlen > KSW2_DIFF_MAX_LEN) {
+    if (dp.qlen + dp.tlen > max_len) {
       std::cerr << "Error: pair " << hp.id << " is too long for " << MODE_NAMES[mode] << std::endl;
       cleanup();
       return -1;
     }
-    scratch_words += diff ? ksw2_diff_scratch_words(dp.qlen, dp.tlen, num_threads)
+    scratch_words += pack ? ksw2_pack_scratch_words(dp.qlen, dp.tlen, num_threads)
+                   : diff ? ksw2_diff_scratch_words(dp.qlen, dp.tlen, num_threads)
                           : ksw2_scratch_words(dp.qlen, dp.tlen, num_threads);
     cells += band_cells(dp.qlen, dp.tlen, band);
   }
@@ -255,7 +264,7 @@ int main(int argc, char *argv[]) {
 
   std::cout << "load kernel module" << std::endl;
   RT_CHECK(vx_module_load_file(device, kernel_file, &module_));
-  RT_CHECK(vx_module_get_kernel(module_, diff ? "kernel_diff" : "main", &kernel));
+  RT_CHECK(vx_module_get_kernel(module_, pack ? "kernel_pack" : diff ? "kernel_diff" : "main", &kernel));
 
   kernel_arg.num_pairs = num_pairs;
   kernel_arg.mode      = mode;

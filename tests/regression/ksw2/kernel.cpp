@@ -442,3 +442,227 @@ __kernel void kernel_diff(kernel_arg_t* __UNIFORM__ arg) {
     align_thread_diff(arg, ds);
   }
 }
+
+// The same recurrence with two cells per register, as the paper does with DPX.
+// Every half stays in [0, 0x7fff], so plain 32-bit adds and subtracts never
+// carry between halves.
+#define PACK2(x)    ((uint32_t)(x) * 0x10001u)
+#define PACK_H_BIAS 0x4000
+#define PACK_H_NONE 0x0100 // loses every max, with room to be stepped below
+
+#ifdef VX_CFG_EXT_ADDMAX_ENABLE
+#define PACK_ADD_MAX(a, b, c) ((uint32_t)vx_addmax_s16x2((a), (b), (c)))
+#else
+static inline uint32_t pack_max(uint32_t a, uint32_t b) {
+  uint32_t ge = (((a | 0x80008000u) - b) >> 15) & 0x00010001u;
+  return b ^ ((a ^ b) & ((ge << 16) - ge));
+}
+#define PACK_ADD_MAX(a, b, c) pack_max((a) + (b), (c))
+#endif
+
+// Two codes differ by an XOR of 6 to 13, so match - (x ^ y), floored at the
+// mismatch score, is the substitution score. Holds for match + mismatch <= 6.
+static inline uint32_t base_code(uint32_t base) { return (0xdb60u >> (4 * base)) & 15; }
+
+// One warp per pair. Rows (t, t+1) with t even share a register. Column edges
+// are stored at the row that reads them next, in alternating buffers.
+template <bool BANDED>
+static void align_diag_pack(const kernel_arg_t* __UNIFORM__ arg) {
+  uint32_t p = blockIdx.x;
+  if (p >= arg->num_pairs) {
+    return;
+  }
+  int32_t lane = threadIdx.x;
+  int32_t __UNIFORM__ nt = blockDim.x;
+
+  const pair_t pr = reinterpret_cast<const pair_t*>(arg->pairs_addr)[p];
+  auto seq = reinterpret_cast<const uint8_t*>(arg->seq_addr);
+  auto res = reinterpret_cast<result_t*>(arg->result_addr) + p;
+  const uint8_t* qs = seq + pr.q_off;
+  const uint8_t* ts = seq + pr.t_off;
+  int32_t __UNIFORM__ qlen = pr.qlen;
+  int32_t __UNIFORM__ tlen = pr.tlen;
+  int32_t __UNIFORM__ w = arg->w;
+
+  int32_t gapo = arg->gapo, gape = arg->gape, qe = gapo + gape;
+  uint32_t match2 = PACK2(arg->match + 2 * qe);
+  uint32_t mis2   = PACK2(2 * qe - arg->mismatch);
+  uint32_t gapo2  = PACK2(gapo);
+  uint32_t qe2    = PACK2(qe);
+
+  int32_t nrows  = ksw2_pack_rows(tlen);
+  int32_t qwords = ksw2_pack_query_words(qlen);
+  uint32_t* s = reinterpret_cast<uint32_t*>(arg->scratch_addr) + pr.scratch_off;
+  auto rows  = reinterpret_cast<pack_rows_t*>(s);
+  auto query = s + nrows * (sizeof(pack_rows_t) / 4);
+  auto found = reinterpret_cast<int32_t*>(query + 2 * qwords);
+
+  for (int32_t i = lane; i < nrows; i += nt) {
+    pack_rows_t& rw = rows[i];
+    uint32_t lo = 2 * i < tlen ? base_code(ts[2 * i]) : 0;
+    uint32_t hi = 2 * i + 1 < tlen ? base_code(ts[2 * i + 1]) : 0;
+    rw.b = rw.u = 0;
+    rw.h[0] = rw.h[1] = rw.h[2] = rw.h[3] = PACK2(PACK_H_NONE);
+    rw.base = lo | (hi << 16);
+    rw.col[0][0] = rw.col[0][1] = rw.col[1][0] = rw.col[1][1] = 0;
+  }
+  // Reversed query. Copy k starts k halfwords later, so the pair of columns
+  // facing rows (t, t+1) is word-aligned in one of the two copies.
+  for (int32_t i = lane; i < 2 * qwords; i += nt) {
+    query[i] = 0;
+  }
+  __syncthreads();
+  for (int32_t c = lane; c < qlen; c += nt) {
+    uint16_t code = base_code(qs[qlen - 1 - c]);
+    reinterpret_cast<uint16_t*>(query)[c + 2] = code;
+    reinterpret_cast<uint16_t*>(query + qwords)[c + 3] = code;
+  }
+
+  uint32_t best = PACK_H_BIAS;
+  int32_t best_r = -1, best_t = INT32_MAX;
+  int32_t best_first = 0, best_last = -1;
+  bool searching = false;
+  int32_t last_en = -1;
+
+  // Smallest row on this lane holding the best score of anti-diagonal best_r.
+  auto find_best = [&]() {
+    for (int32_t i = best_first; i <= best_last; i += nt) {
+      uint32_t h = rows[i].h[best_r & 3];
+      if ((h & 0xffff) == best || (h >> 16) == best) {
+        int32_t t = 2 * i + ((h & 0xffff) != best);
+        best_t = t < best_t ? t : best_t;
+        break;
+      }
+    }
+  };
+
+  for (int32_t r = 0; r <= qlen + tlen - 2; ++r) {
+    int32_t st = r - qlen + 1 > 0 ? r - qlen + 1 : 0;
+    int32_t en = r < tlen - 1 ? r : tlen - 1;
+    if (BANDED) {
+      int32_t band_st = (r - w + 1) >> 1;
+      int32_t band_en = (r + w) >> 1;
+      st = st > band_st ? st : band_st;
+      en = en < band_en ? en : band_en;
+    }
+    int32_t odd = r & 1;
+    int32_t h_in = (r - 1) & 3, h_out = r & 3;
+
+    if (lane == 0) {
+      int32_t d = r == 0 ? 0 : gapo;
+      // A row's first cell: open the left boundary, or at the band edge start
+      // from the diagonal's score with no gap to extend.
+      if (BANDED ? en != last_en : en == r) {
+        auto half = [&](uint32_t& x) -> uint16_t& {
+          return reinterpret_cast<uint16_t*>(&x)[en & 1];
+        };
+        pack_rows_t& rw = rows[en >> 1];
+        if (!BANDED || en == r) {
+          half(rw.b) = half(rw.u) = d;
+          half(rw.h[h_in]) = PACK_H_BIAS - (gapo + gape * (r + 1));
+        } else {
+          // Row en-1 was last at this column; step back to the one before it.
+          uint32_t up_h = reinterpret_cast<uint16_t*>(&rows[(en - 1) >> 1].h[h_in])[(en - 1) & 1];
+          half(rw.b) = 0;
+          half(rw.u) = qe;
+          half(rw.h[h_in]) = up_h - half(rw.col[odd][1]) + qe;
+        }
+      }
+      // A column's first cell, likewise. Without a band only row 0 has one.
+      if (!BANDED) {
+        auto col = rows[0].col[odd];
+        *reinterpret_cast<uint16_t*>(&col[0]) = d;
+        *reinterpret_cast<uint16_t*>(&col[1]) = d;
+      } else if (st == 0 || 2 * st - r == -w) {
+        auto col = rows[st >> 1].col[odd];
+        reinterpret_cast<uint16_t*>(&col[0])[st & 1] = st == 0 && r < w ? d : 0;
+        reinterpret_cast<uint16_t*>(&col[1])[st & 1] = st == 0 ? d : 0;
+      }
+      // Row st-1 is finished but shares a register with st: keep it out of the
+      // max. If it holds the best score, it is the smallest t that does.
+      if (st & 1) {
+        uint16_t& h = *reinterpret_cast<uint16_t*>(&rows[st >> 1].h[h_in]);
+        if (searching && best_r == r - 1 && h == best) {
+          best_t = st - 1;
+        }
+        h = PACK_H_NONE;
+      }
+    }
+    last_en = en;
+    __syncthreads();
+
+    int32_t shift = qlen - 1 - r;
+    int32_t copy  = shift & 1;
+    auto qw = reinterpret_cast<const uint32_t*>(
+        reinterpret_cast<const uint16_t*>(query + copy * qwords) + shift + 2 + copy);
+    int32_t first = (st >> 1) + lane, last = en >> 1;
+
+    uint32_t top = 0;
+    for (int32_t i = first; i <= last; i += nt) {
+      pack_rows_t& rw = rows[i];
+      uint32_t b = rw.b, u = rw.u;
+      uint32_t a = rw.col[odd][0], v = rw.col[odd][1];
+      uint32_t sub = PACK_ADD_MAX(match2 - (rw.base ^ qw[i]), 0, mis2);
+      uint32_t z = PACK_ADD_MAX(a, 0, PACK_ADD_MAX(b, 0, sub));
+      uint32_t vn = z - u;
+      uint32_t an = PACK_ADD_MAX(a, gapo2, z) - u;
+      rw.u = z - v;
+      rw.b = PACK_ADD_MAX(b, gapo2, z) - v;
+      uint32_t h = rw.h[h_in] + vn - qe2;
+      rw.h[h_out] = h;
+      top = PACK_ADD_MAX(h, 0, top);
+      // The next reader of cell t's column is row t+1.
+      uint32_t* next = rw.col[odd ^ 1];
+      uint32_t* over = rows[i + 1].col[odd ^ 1];
+      reinterpret_cast<uint16_t*>(&next[0])[1] = an;
+      reinterpret_cast<uint16_t*>(&next[1])[1] = vn;
+      reinterpret_cast<uint16_t*>(&over[0])[0] = an >> 16;
+      reinterpret_cast<uint16_t*>(&over[1])[0] = vn >> 16;
+    }
+
+    // While matches extend the alignment the best score moves every other
+    // anti-diagonal, so look for its row only once it has stood for two.
+    uint32_t warp = (top & 0xffff) > (top >> 16) ? (top & 0xffff) : (top >> 16);
+    if (vx_vote_any(warp > best)) {
+      for (int32_t b = 1; b < nt; b <<= 1) {
+        uint32_t other = vx_shfl_bfly(warp, b, nt - 1, 0);
+        warp = warp > other ? warp : other;
+      }
+      best = warp;
+      best_r = r;
+      best_t = INT32_MAX;
+      best_first = first;
+      best_last = last;
+      searching = true;
+    } else if (searching && r - best_r >= 2) {
+      find_best();
+      searching = false;
+    }
+  }
+  if (searching) {
+    find_best();
+  }
+
+  found[lane] = best_t;
+  __syncthreads();
+
+  if (lane == 0) {
+    int32_t t = INT32_MAX;
+    for (int32_t l = 0; l < nt; ++l) {
+      t = found[l] < t ? found[l] : t;
+    }
+    int32_t h = reinterpret_cast<uint16_t*>(&rows[(tlen - 1) >> 1].h[(qlen + tlen - 2) & 3])[(tlen - 1) & 1];
+    res->score = !BANDED || iabs(tlen - qlen) <= w ? h - PACK_H_BIAS : KSW2_NEG_INF;
+    res->max   = best - PACK_H_BIAS;
+    res->max_t = best_r < 0 ? -1 : t;
+    res->max_q = best_r < 0 ? -1 : best_r - t;
+  }
+}
+
+__kernel void kernel_pack(kernel_arg_t* __UNIFORM__ arg) {
+  if (arg->w < 0) {
+    align_diag_pack<false>(arg);
+  } else {
+    align_diag_pack<true>(arg);
+  }
+}

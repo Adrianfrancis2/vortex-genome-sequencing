@@ -11,9 +11,12 @@
 // The same two mappings with the difference recurrence (kernel_diff).
 #define KSW2_MODE_DIAG_DIFF   2
 #define KSW2_MODE_THREAD_DIFF 3
+#define KSW2_MODE_DIAG_PACK   4 // diag-diff with two 16-bit cells per register
 
 // kernel_diff packs a score and a position into 32 bits, 16 bits each.
 #define KSW2_DIFF_MAX_LEN 16000 // qlen + tlen
+// kernel_pack keeps biased scores in 15 bits.
+#define KSW2_PACK_MAX_LEN 8000
 
 // Sequences are bytes 0..3 (ACGT). Scratch offsets count int32 words.
 typedef struct {
@@ -61,6 +64,23 @@ typedef struct {
 // score per diagonal, and (h, t, q) per lane. Thread: an edge per column.
 static inline uint32_t ksw2_diff_scratch_words(uint32_t qlen, uint32_t tlen, uint32_t num_lanes) {
   return 2 * (qlen + tlen) + 3 * num_lanes;
+}
+
+// State of two adjacent rows in kernel_pack, one row per 16-bit half.
+typedef struct {
+  uint32_t b, u;      // row edge, as edge_t's sum and diff
+  uint32_t base;
+  uint32_t pad;
+  uint32_t h[4];      // scores on the last four anti-diagonals
+  uint32_t col[2][2]; // column edges (a, v) for even and odd anti-diagonals
+} pack_rows_t;
+
+// Scratch words per pair for kernel_pack: the rows and one to spill into, two
+// copies of the reversed query as halfwords, and a position per lane.
+static inline uint32_t ksw2_pack_rows(uint32_t tlen) { return tlen / 2 + 2; }
+static inline uint32_t ksw2_pack_query_words(uint32_t qlen) { return qlen / 2 + 4; }
+static inline uint32_t ksw2_pack_scratch_words(uint32_t qlen, uint32_t tlen, uint32_t num_lanes) {
+  return ksw2_pack_rows(tlen) * (sizeof(pack_rows_t) / 4) + 2 * ksw2_pack_query_words(qlen) + num_lanes;
 }
 
 #endif
