@@ -15,18 +15,20 @@ tests:
   - simx
   - rtlsim
   app: addmax
+  configs: -DVX_CFG_EXT_ADDMAX_ENABLE
 - id: addmax-nt8
   via: blackbox
   drivers:
   - simx
   - rtlsim
   app: addmax
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8
+  configs: -DVX_CFG_EXT_ADDMAX_ENABLE -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8
 - id: addmax-xrt
   via: blackbox
   drivers:
   - xrt
   app: addmax
+  configs: -DVX_CFG_EXT_ADDMAX_ENABLE
 
 # ---------------------------------------------------------------------------
 # check: model_parity — SimX vs rtlsim (see core.yaml), sized to >=~300k cycles.
@@ -36,3 +38,4 @@ tests:
   via: blackbox
   app: addmax
   args: -r 20000
+  configs: -DVX_CFG_EXT_ADDMAX_ENABLE

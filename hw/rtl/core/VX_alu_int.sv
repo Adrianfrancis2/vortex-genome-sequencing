@@ -193,12 +193,11 @@ module VX_alu_int import VX_gpu_pkg::*; #(
     wire [1:0] am_fmt = imm20[1:0];
     wire am_carry16 = (am_fmt == 2'd0);
     wire am_carry8  = (am_fmt != 2'd2);
-    wire [NUM_LANES-1:0][`VX_CFG_XLEN-1:0] am_in3 = execute_if.data.rs3_data;
     wire [NUM_LANES-1:0][`VX_CFG_XLEN-1:0] addmax_result;
     for (genvar i = 0; i < NUM_LANES; ++i) begin : g_addmax
         wire [31:0] a = alu_in1[i][31:0];
         wire [31:0] b = alu_in2[i][31:0];
-        wire [31:0] c = am_in3[i][31:0];
+        wire [31:0] c = execute_if.data.rs3_data[i][31:0];
         // One carry chain for every format: a separator bit at each byte
         // boundary passes the carry (1 + 0) or kills it (0 + 0).
         wire [34:0] sep_a = {a[31:24], am_carry8, a[23:16], am_carry16, a[15:8], am_carry8, a[7:0]};

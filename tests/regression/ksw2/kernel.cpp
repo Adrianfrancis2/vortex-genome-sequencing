@@ -6,8 +6,8 @@
 // ksw_extz): a gap of length l costs gapo + l*gape, out-of-band cells are -inf,
 // and ties for the max go to the smallest anti-diagonal t+q, then the smallest t.
 
-// The cell update's add-then-max steps. Without the extension they keep the
-// plain C form, so the build matches the M2 baseline instruction for instruction.
+// The cell update's add-then-max steps. Without the extension they stay in the
+// plain C form, so enabling it changes no code in a build that leaves it off.
 #ifdef VX_CFG_EXT_ADDMAX_ENABLE
 #define GAP_MAX(h, ext, qe, gape) vx_addmax_s32((h), -(qe), (ext) - (gape))
 #define CELL_MAX(d, sub, e, f)    vx_addmax_s32((d), (sub), vx_addmax_s32((e), 0, (f)))
