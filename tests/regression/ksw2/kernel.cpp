@@ -253,7 +253,11 @@ static inline void init_edge(edge_t& e, const diff_scoring_t& ds, int32_t i, boo
 static inline int32_t pack_score(int32_t h, int32_t i) { return h * 65536 - i; }
 static inline int32_t packed_h(int32_t k) { return (k + 65535) >> 16; }
 
-// One warp per pair, cells of an anti-diagonal spread over its lanes.
+// One warp per pair, cells of an anti-diagonal spread over its lanes. With
+// LMEM the pair's edges and diagonal scores live in the block's local memory
+// instead of global scratch; nothing else changes, since the sequences are
+// read only once, into the edges.
+template <bool LMEM>
 static void align_diag_diff(const kernel_arg_t* arg, const diff_scoring_t& ds) {
   uint32_t p = blockIdx.x;
   if (p >= arg->num_pairs) {
@@ -270,7 +274,8 @@ static void align_diag_diff(const kernel_arg_t* arg, const diff_scoring_t& ds) {
   int32_t qlen = pr.qlen, tlen = pr.tlen;
   int32_t w = arg->w < 0 ? (tlen > qlen ? tlen : qlen) : arg->w;
 
-  int32_t* s    = reinterpret_cast<int32_t*>(arg->scratch_addr) + pr.scratch_off;
+  int32_t* s    = LMEM ? reinterpret_cast<int32_t*>(__local_mem())
+                       : reinterpret_cast<int32_t*>(arg->scratch_addr) + pr.scratch_off;
   edge_t*  rows = reinterpret_cast<edge_t*>(s);
   edge_t*  cols = rows + tlen; // reversed, so t and the column index both ascend
   int32_t* diag = s + tlen + qlen;
@@ -429,18 +434,27 @@ static void align_thread_diff(const kernel_arg_t* arg, const diff_scoring_t& ds)
   res->max_q = best_h > 0 ? pack_score(best_h, 0) - best - best_t : -1;
 }
 
-__kernel void kernel_diff(kernel_arg_t* __UNIFORM__ arg) {
+static inline diff_scoring_t make_diff_scoring(const kernel_arg_t* arg) {
   diff_scoring_t ds;
   ds.gapo     = arg->gapo;
   ds.gape     = arg->gape;
   ds.qe       = arg->gapo + arg->gape;
   ds.match    = arg->match + 2 * ds.qe;
   ds.mismatch = 2 * ds.qe - arg->mismatch;
+  return ds;
+}
+
+__kernel void kernel_diff(kernel_arg_t* __UNIFORM__ arg) {
+  diff_scoring_t ds = make_diff_scoring(arg);
   if (arg->mode == KSW2_MODE_DIAG_DIFF) {
-    align_diag_diff(arg, ds);
+    align_diag_diff<false>(arg, ds);
   } else {
     align_thread_diff(arg, ds);
   }
+}
+
+__kernel void kernel_diff_lmem(kernel_arg_t* __UNIFORM__ arg) {
+  align_diag_diff<true>(arg, make_diff_scoring(arg));
 }
 
 // The same recurrence with two cells per register, as the paper does with DPX.
